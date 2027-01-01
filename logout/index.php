@@ -1,17 +1,20 @@
 <?php
-session_start();
-session_unset();
-session_destroy();
 
-$cookies = ['username', 'session_token'];
-foreach ($cookies as $cookie) {
-    if (isset($_COOKIE[$cookie])) {
-        setcookie($cookie, '', time() - 3600, '/');
-    }
+require_once __DIR__ . '/../includes/bootstrap.php';
+
+// Logout is a POST with a CSRF token, so a foreign page cannot log users out.
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_valid()) {
+    redirect('../');
 }
 
-header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
-header("Pragma: no-cache");
+forget_remember_token(new Database());
 
-header("Location: ../login/");
-exit;
+$_SESSION = [];
+$params = session_get_cookie_params();
+setcookie(session_name(), '', time() - 3600, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
+session_destroy();
+
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Pragma: no-cache');
+
+redirect('../login/');
