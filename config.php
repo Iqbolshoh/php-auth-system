@@ -1,110 +1,109 @@
 <?php
-define("DB_SERVER", "localhost");
-define("DB_USERNAME", "root");
-define("DB_PASSWORD", "");
-define("DB_NAME", "auth");
+
+/**
+ * Database configuration and a small mysqli wrapper.
+ *
+ * Credentials come from environment variables (DB_HOST, DB_USERNAME,
+ * DB_PASSWORD, DB_NAME) or from an optional, git-ignored config.local.php
+ * that defines the same constants.
+ */
+
+if (is_file(__DIR__ . '/config.local.php')) {
+    require __DIR__ . '/config.local.php';
+}
+
+defined('DB_SERVER') || define('DB_SERVER', getenv('DB_HOST') ?: 'localhost');
+defined('DB_USERNAME') || define('DB_USERNAME', getenv('DB_USERNAME') ?: 'root');
+defined('DB_PASSWORD') || define('DB_PASSWORD', getenv('DB_PASSWORD') ?: '');
+defined('DB_NAME') || define('DB_NAME', getenv('DB_NAME') ?: 'auth');
 
 class Database
 {
-    private $conn;
+    private mysqli $conn;
 
     public function __construct()
     {
-        $this->conn = new mysqli(DB_SERVER, DB_USERNAME, DB_PASSWORD, DB_NAME);
+        mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
-        if ($this->conn->connect_error) {
-            die("Database connection error: " . $this->conn->connect_error);
+        try {
+            $this->conn = new mysqli(DB_SERVER, DB_USERNAME, DB_PASSWORD, DB_NAME);
+            $this->conn->set_charset('utf8mb4');
+        } catch (mysqli_sql_exception $e) {
+            // Never show connection details to visitors.
+            error_log('Database connection error: ' . $e->getMessage());
+            http_response_code(500);
+            exit('Service temporarily unavailable. Please try again later.');
         }
     }
 
     public function __destruct()
     {
-        if ($this->conn) {
+        if (isset($this->conn)) {
             $this->conn->close();
         }
     }
 
-    public function executeQuery($sql, $params = [], $types = "")
+    /**
+     * Runs a prepared statement. Throws mysqli_sql_exception on failure.
+     */
+    public function executeQuery(string $sql, array $params = [], string $types = ''): mysqli_stmt
     {
-        $result = $this->conn->prepare($sql);
-
-        if (!$result) {
-            return "SQL error: " . $this->conn->error;
-        }
+        $stmt = $this->conn->prepare($sql);
 
         if ($params) {
-            $result->bind_param($types, ...$params);
+            $stmt->bind_param($types ?: str_repeat('s', count($params)), ...$params);
         }
 
-        if (!$result->execute()) {
-            return "Execution error: " . $result->error;
-        }
+        $stmt->execute();
 
-        return $result;
+        return $stmt;
     }
 
-    function validate($value)
+    public function select(string $table, string $columns = '*', string $condition = '', array $params = [], string $types = ''): array
     {
-        return htmlspecialchars(trim(stripslashes($value)), ENT_QUOTES, 'UTF-8');
+        $sql = "SELECT $columns FROM $table" . ($condition ? " WHERE $condition" : '');
+
+        return $this->executeQuery($sql, $params, $types)->get_result()->fetch_all(MYSQLI_ASSOC);
     }
 
-    public function select($table, $columns = "*", $condition = "", $params = [], $types = "")
-    {
-        $sql = "SELECT $columns FROM $table" . ($condition ? " WHERE $condition" : "");
-        $result = $this->executeQuery($sql, $params, $types);
-
-        if (is_string($result)) {
-            return $result;
-        }
-
-        return $result->get_result()->fetch_all(MYSQLI_ASSOC);
-    }
-
-    public function insert($table, $data)
+    public function insert(string $table, array $data): int
     {
         $keys = implode(', ', array_keys($data));
         $placeholders = implode(', ', array_fill(0, count($data), '?'));
         $sql = "INSERT INTO $table ($keys) VALUES ($placeholders)";
-        $types = str_repeat('s', count($data));
 
-        $result = $this->executeQuery($sql, array_values($data), $types);
-        if (is_string($result)) {
-            return $result;
-        }
+        $this->executeQuery($sql, array_values($data), str_repeat('s', count($data)));
 
         return $this->conn->insert_id;
     }
 
-    public function update($table, $data, $condition = "", $params = [], $types = "")
+    public function update(string $table, array $data, string $condition = '', array $params = [], string $types = ''): int
     {
-        $set = implode(", ", array_map(function ($k) {
-            return "$k = ?";
-        }, array_keys($data)));
-        $sql = "UPDATE $table SET $set" . ($condition ? " WHERE $condition" : "");
-        $types = str_repeat('s', count($data)) . $types;
+        $set = implode(', ', array_map(fn($k) => "$k = ?", array_keys($data)));
+        $sql = "UPDATE $table SET $set" . ($condition ? " WHERE $condition" : '');
+        $types = str_repeat('s', count($data)) . ($types ?: str_repeat('s', count($params)));
 
-        $result = $this->executeQuery($sql, array_merge(array_values($data), $params), $types);
-        if (is_string($result)) {
-            return $result;
-        }
+        $this->executeQuery($sql, array_merge(array_values($data), $params), $types);
 
         return $this->conn->affected_rows;
     }
 
-    public function delete($table, $condition = "", $params = [], $types = "")
+    public function delete(string $table, string $condition = '', array $params = [], string $types = ''): int
     {
-        $sql = "DELETE FROM $table" . ($condition ? " WHERE $condition" : "");
+        $sql = "DELETE FROM $table" . ($condition ? " WHERE $condition" : '');
 
-        $result = $this->executeQuery($sql, $params, $types);
-        if (is_string($result)) {
-            return $result;
-        }
+        $this->executeQuery($sql, $params, $types);
 
         return $this->conn->affected_rows;
     }
 
-    public function hashPassword($password)
+    public function hashPassword(string $password): string
     {
-        return hash_hmac('sha256', $password, 'iqbolshoh');
+        return password_hash($password, PASSWORD_DEFAULT);
+    }
+
+    public function verifyPassword(string $password, string $hash): bool
+    {
+        return password_verify($password, $hash);
     }
 }

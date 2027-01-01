@@ -1,10 +1,13 @@
 body {
-    height: 100vh;
+    background-color: #f0f2f5;
+    min-height: 100vh;
     display: flex;
     justify-content: center;
     align-items: center;
     font-family: 'Arial', sans-serif;
-    margin: 0px;
+    margin: 0;
+    padding: 20px 0;
+    box-sizing: border-box;
 }
 
 .form-container {
@@ -98,4 +101,31 @@ h1 {
     color: red;
     font-size: 14px;
     margin-top: 5px;
+}
+.field-error {
+    color: red;
+    font-size: 14px;
+    margin: 5px 0 0;
+    min-height: 0;
+}
+
+.field-error:empty {
+    display: none;
+}
+
+.form-group.remember label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: normal;
+    cursor: pointer;
+}
+
+.form-group.remember input {
+    width: auto;
+}
+
+.form-group #submit:disabled {
+    background-color: #7fb5ef;
+    cursor: not-allowed;
 }

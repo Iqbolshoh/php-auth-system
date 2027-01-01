@@ -1,84 +1,60 @@
 <?php
-session_start();
 
-if (isset($_SESSION['loggedin']) && $_SESSION['loggedin'] === true) {
-    header("Location: ../");
-    exit;
+require_once __DIR__ . '/../includes/bootstrap.php';
+
+if (is_logged_in()) {
+    redirect('../');
 }
 
-include '../config.php';
 $query = new Database();
 
-if (isset($_COOKIE['username']) && isset($_COOKIE['session_token'])) {
-
-    if (session_id() !== $_COOKIE['session_token']) {
-        session_write_close();
-        session_id($_COOKIE['session_token']);
-        session_start();
-    }
-
-    $result = $query->select('users', 'id', "username = ?", [$_COOKIE['username']], 's');
-
-    if (!empty($result)) {
-        $user = $result[0];
-
-        $_SESSION['loggedin'] = true;
-        $_SESSION['username'] = $_COOKIE['username'];
-        $_SESSION['user_id'] = $user['id'];
-
-        header("Location: ../");
-        exit;
-    }
+if (login_from_remember_cookie($query)) {
+    redirect('../');
 }
 
-if (isset($_POST['submit'])) {
-    $username = strtolower($_POST['username']);
-    $password = $query->hashPassword($_POST['password']);
-    $result = $query->select('users', '*', "username = ? AND password = ?", [$username, $password], 'ss');
+$alert = null;
+$username = '';
 
-    if (!empty($result)) {
-        $user = $result[0];
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $username = strtolower(trim((string) ($_POST['username'] ?? '')));
+    $password = (string) ($_POST['password'] ?? '');
 
-        $_SESSION['loggedin'] = true;
-        $_SESSION['user_id'] = $user['id'];
-        $_SESSION['username'] = $user['username'];
-
-        setcookie('username', $username, time() + (86400 * 30), "/", "", true, true);
-        setcookie('session_token', session_id(), time() + (86400 * 30), "/", "", true, true);
-
-        ?>
-        <script>
-            window.onload = function () {
-                Swal.fire({
-                    position: 'top-end',
-                    icon: 'success',
-                    title: 'Login successful',
-                    showConfirmButton: false,
-                    timer: 1500
-                }).then(() => {
-                    window.location.href = '../';
-                });
-            };
-        </script>
-        <?php
+    if (!csrf_valid()) {
+        $alert = ['icon' => 'error', 'title' => 'Session expired', 'text' => 'Please reload the page and try again.'];
+    } elseif (!preg_match('/^[a-z0-9_]{1,30}$/', $username) || $password === '') {
+        $alert = ['icon' => 'error', 'title' => 'Incorrect information', 'text' => 'Login or password is incorrect'];
+    } elseif (login_is_locked($query, $username)) {
+        $alert = [
+            'icon' => 'warning',
+            'title' => 'Too many attempts',
+            'text' => 'Please wait ' . LOGIN_LOCK_MINUTES . ' minutes before trying again.',
+        ];
     } else {
-        ?>
-        <script>
-            window.onload = function () {
-                Swal.fire({
-                    position: 'top-end',
-                    icon: 'error',
-                    title: 'Incorrect information',
-                    text: 'Login or password is incorrect',
-                    showConfirmButton: true
-                });
-            };
-        </script>
-        <?php
+        $rows = $query->select('users', 'id, username, password', 'username = ?', [$username], 's');
+
+        if ($rows && $query->verifyPassword($password, $rows[0]['password'])) {
+            $user = $rows[0];
+
+            if (password_needs_rehash($user['password'], PASSWORD_DEFAULT)) {
+                $query->update('users', ['password' => $query->hashPassword($password)], 'id = ?', [$user['id']], 'i');
+            }
+
+            clear_login_failures($query, $username);
+            login_user($user);
+
+            if (!empty($_POST['remember'])) {
+                issue_remember_token($query, (int) $user['id']);
+            }
+
+            $alert = ['icon' => 'success', 'title' => 'Login successful', 'redirect' => '../'];
+        } else {
+            record_login_failure($query, $username);
+            $alert = ['icon' => 'error', 'title' => 'Incorrect information', 'text' => 'Login or password is incorrect'];
+        }
     }
 }
-?>
 
+?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -86,74 +62,95 @@ if (isset($_POST['submit'])) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="icon" type="image/x-icon" href="../favicon.ico">
-    <title>Login</title>
+    <title>Login | PHP Auth System</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
     <link rel="stylesheet" href="../src/css/login_signup.css">
 </head>
 
-<div class="form-container">
+<body>
+    <div class="form-container">
 
-    <h1>Login</h1>
+        <h1>Login</h1>
 
-    <form method="post" action="">
-        <div class="form-group">
-            <label for="username">Username</label>
-            <input type="text" id="username" name="username" required maxlength="30">
-            <small id="username-error" style="color: red;"></small>
-        </div>
-        <div class="form-group">
-            <label for="password">Password</label>
-            <div class="password-container">
-                <input type="password" id="password" name="password" required maxlength="255">
-                <button type="button" id="toggle-password" class="password-toggle"><i class="fas fa-eye"></i></button>
+        <form method="post" action="" novalidate>
+            <?= csrf_field() ?>
+            <div class="form-group">
+                <label for="username">Username</label>
+                <input type="text" id="username" name="username" required maxlength="30"
+                    autocomplete="username" autocapitalize="none" value="<?= e($username) ?>">
+                <small id="username-error" class="field-error"></small>
             </div>
-        </div>
-        <div class="form-group">
-            <button type="submit" name="submit" id="submit" disabled>Login</button>
-        </div>
-    </form>
+            <div class="form-group">
+                <label for="password">Password</label>
+                <div class="password-container">
+                    <input type="password" id="password" name="password" required maxlength="72"
+                        autocomplete="current-password">
+                    <button type="button" id="toggle-password" class="password-toggle" aria-label="Show password"><i
+                            class="fas fa-eye"></i></button>
+                </div>
+            </div>
+            <div class="form-group remember">
+                <label><input type="checkbox" name="remember" value="1"> Remember me for 30 days</label>
+            </div>
+            <div class="form-group">
+                <button type="submit" id="submit" disabled>Login</button>
+            </div>
+        </form>
 
-    <div class="text-center">
-        <p>Don't have an account? <a href="../signup/">Sign Up</a></p>
+        <div class="text-center">
+            <p>Don't have an account? <a href="../signup/">Sign Up</a></p>
+        </div>
+
     </div>
 
-</div>
-
-<script src="../src/js/sweetalert2.js"></script>
-<script>
-    const usernameField = document.getElementById('username');
-    const usernameError = document.getElementById('username-error');
-    const submitButton = document.getElementById('submit');
-
-    function validateForm() {
-        const username = usernameField.value;
-        const usernamePattern = /^[a-zA-Z0-9_]+$/;
-        if (!usernamePattern.test(username)) {
-            usernameError.textContent = "Username can only contain letters, numbers, and underscores!";
-            submitButton.disabled = true;
-        } else {
-            usernameError.textContent = "";
-            submitButton.disabled = false;
-        }
-    }
-
-    usernameField.addEventListener('input', validateForm);
-
-    document.getElementById('toggle-password').addEventListener('click', function () {
+    <script src="../src/js/sweetalert2.js"></script>
+    <script>
+        const usernameField = document.getElementById('username');
         const passwordField = document.getElementById('password');
-        const toggleIcon = this.querySelector('i');
+        const usernameError = document.getElementById('username-error');
+        const submitButton = document.getElementById('submit');
 
-        if (passwordField.type === 'password') {
-            passwordField.type = 'text';
-            toggleIcon.classList.remove('fa-eye');
-            toggleIcon.classList.add('fa-eye-slash');
-        } else {
-            passwordField.type = 'password';
-            toggleIcon.classList.remove('fa-eye-slash');
-            toggleIcon.classList.add('fa-eye');
+        function validateForm() {
+            const username = usernameField.value;
+            const validUsername = username === '' || /^[a-zA-Z0-9_]+$/.test(username);
+
+            usernameError.textContent = validUsername ? '' : 'Username can only contain letters, numbers, and underscores!';
+            submitButton.disabled = !validUsername || username === '' || passwordField.value === '';
         }
-    });
-</script>
 
+        usernameField.addEventListener('input', validateForm);
+        passwordField.addEventListener('input', validateForm);
+        // Browsers may autofill without firing "input".
+        window.addEventListener('load', () => setTimeout(validateForm, 100));
+        validateForm();
+
+        document.getElementById('toggle-password').addEventListener('click', function () {
+            const toggleIcon = this.querySelector('i');
+            const show = passwordField.type === 'password';
+
+            passwordField.type = show ? 'text' : 'password';
+            toggleIcon.classList.toggle('fa-eye', !show);
+            toggleIcon.classList.toggle('fa-eye-slash', show);
+            this.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+        });
+
+        const alertData = <?= json_encode($alert, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+
+        if (alertData) {
+            Swal.fire({
+                position: 'top-end',
+                icon: alertData.icon,
+                title: alertData.title,
+                text: alertData.text || '',
+                showConfirmButton: !alertData.redirect,
+                timer: alertData.redirect ? 1500 : undefined
+            }).then(() => {
+                if (alertData.redirect) {
+                    window.location.href = alertData.redirect;
+                }
+            });
+        }
+    </script>
+</body>
 
 </html>
